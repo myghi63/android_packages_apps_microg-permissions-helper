@@ -19,6 +19,8 @@
 package com.myghi63.microgpermhelper;
 
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -28,6 +30,7 @@ import android.content.pm.verify.domain.DomainVerificationManager;
 import android.content.pm.verify.domain.DomainVerificationUserState;
 import android.os.Process;
 import android.os.UserHandle;
+import android.provider.Settings;
 import android.util.ArraySet;
 import android.util.Log;
 
@@ -43,8 +46,9 @@ import java.util.Set;
 
 /**
  * Applies the permission defaults described in assets/config.json:
- *  - "core": AppOps modes, approved web links and (opt-in "permissions") runtime
- *    permission auto-grant for the fixed microG-stack apps;
+ *  - "core": AppOps modes, approved web links, notification-listener grants and
+ *    (opt-in "permissions") runtime permission auto-grant for the fixed
+ *    microG-stack apps;
  *  - blanket link pass: every installed app's declared-but-unverified web domains
  *    ("supported links") are approved automatically, except packages in "deny";
  *    a domain is never taken away from a non-overrideable (verified) owner.
@@ -68,6 +72,10 @@ public final class Helper {
                         strList(entry.optJSONArray("appops")),
                         strList(entry.optJSONArray("domains")),
                         entry.opt("permissions"));
+                String listener = entry.optString("notification_listener");
+                if (!listener.isEmpty()) {
+                    enableNotificationListener(ctx, listener);
+                }
             }
             // Blanket pass over everything already installed.
             List<String> denied = strList(cfg.optJSONArray("deny"));
@@ -172,6 +180,93 @@ public final class Helper {
                     == PermissionInfo.PROTECTION_DANGEROUS;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /**
+     * Grants notification-listener access to a component ("pkg/cls").
+     * Primary path: the NMS API (the same call the Settings UI makes) — it
+     * updates the in-memory listener list, persists the setting and binds the
+     * service immediately. NMS does NOT observe
+     * enabled_notification_listeners (NotificationManagerService SettingsObserver
+     * watches other keys only), so writing the setting alone would only take
+     * effect on the next boot. Two grants are issued back to back: userSet=false
+     * (clean devices; NMS silently refuses it when the user has toggled the
+     * listener before) followed by userSet=true (overrides that stale choice;
+     * a no-op when already granted). The result cannot be verified through the
+     * API — isNotificationListenerAccessGranted requires system or same-app —
+     * so both calls simply run. Fallback (API threw): merge the component into
+     * the setting — persisted, binds on the next boot.
+     */
+    private static void enableNotificationListener(Context ctx, String component) {
+        try {
+            int sep = component.indexOf('/');
+            if (sep <= 0 || sep == component.length() - 1) {
+                Log.w(TAG, "malformed notification_listener: " + component);
+                return;
+            }
+            String pkg = component.substring(0, sep);
+            ctx.getPackageManager().getPackageInfo(pkg, 0);
+            ComponentName cn = ComponentName.unflattenFromString(component);
+            if (cn == null) {
+                Log.w(TAG, "malformed notification_listener component: " + component);
+                return;
+            }
+            boolean nmsDone = false;
+            try {
+                NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+                // Attempt 1: system-default grant. NMS silently refuses this
+                // when the user has toggled the listener before ("Don't
+                // override user's choice" — NotificationManagerService
+                // .setNotificationListenerAccessGrantedForUserInternal), and
+                // the result cannot be queried back (the query requires system
+                // or same-app), so attempt 2 always follows.
+                nm.setNotificationListenerAccessGranted(cn, true, false);
+                Log.i(TAG, "NMS notification-listener set (system default): " + component);
+                // Attempt 2: userSet=true overrides any previous user choice.
+                // On a clean device attempt 1 already granted and this is a
+                // no-op (nothing changed); the core pass runs once per
+                // install/wipe, so this cannot repeatedly stomp a deliberate
+                // "off".
+                nm.setNotificationListenerAccessGranted(cn, true, true);
+                Log.i(TAG, "NMS notification-listener set (user-set, overrides a previous choice): "
+                        + component);
+                nmsDone = true;
+            } catch (Exception e) {
+                Log.w(TAG, "NMS grant for " + component + " failed, falling back to the setting: " + e);
+            }
+            if (nmsDone) {
+                return;
+            }
+            // Fallback: write the setting (takes effect on the next boot).
+            // Settings.Secure.ENABLED_NOTIFICATION_LISTENERS is @hide (and
+            // deprecated), so not in the system_current SDK this app builds
+            // against; the literal is the setting's wire format (the value of
+            // that constant, what NotificationManagerService reads/writes).
+            String current = Settings.Secure.getString(ctx.getContentResolver(),
+                    "enabled_notification_listeners");
+            List<String> listeners = new ArrayList<>();
+            if (current != null) {
+                for (String entry : current.split(":")) {
+                    if (!entry.isEmpty()) {
+                        listeners.add(entry);
+                    }
+                }
+            }
+            if (listeners.contains(component)) {
+                Log.d(TAG, "notification listener already enabled: " + component);
+                return;
+            }
+            listeners.add(component);
+            Settings.Secure.putString(ctx.getContentResolver(),
+                    "enabled_notification_listeners",
+                    String.join(":", listeners));
+            Log.i(TAG, "notification listener written to the setting (binds on next boot): "
+                    + component);
+        } catch (PackageManager.NameNotFoundException e) {
+            Log.w(TAG, "skip notification listener " + component + ": package not installed");
+        } catch (Exception e) {
+            Log.w(TAG, "notification listener enable for " + component + " failed: " + e);
         }
     }
 

@@ -26,6 +26,13 @@
       "appops": ["android:request_install_packages"],
       "permissions": "all",
       "domains": ["f-droid.org", "cloudflare.f-droid.org", "staging.f-droid.org", "fdroid.link"]
+    },
+    {
+      "package": "com.google.android.projection.gearhead",
+      "appops": ["android:system_alert_window", "android:write_settings"],
+      "permissions": "all",
+      "domains": ["androidauto.com"],
+      "notification_listener": "com.google.android.projection.gearhead/com.google.android.gearhead.notifications.SharedNotificationListenerManager$ListenerService"
     }
   ],
   "deny": []

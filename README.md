@@ -22,7 +22,8 @@ via `default-permissions.xml`. Built by the LineageOS tree; integrated by
 ## Phases
 
 - **Core** — first `BOOT_COMPLETED` per user (also after a helper data wipe):
-  sets the AppOps modes, enables the configured domains and (for entries with
+  sets the AppOps modes, enables the configured domains, grants the configured
+  notification listeners and (for entries with
   `"permissions": "all"`) grants every runtime permission the package requests but
   does not hold; plus one blanket pass enabling every installed app's supported links
   (except `deny`). Guarded by the `core_done_v2` marker in SharedPreferences
@@ -67,6 +68,21 @@ via `default-permissions.xml`. Built by the LineageOS tree; integrated by
   with links you open somewhere else). Blanket approval mirrors what Google Play does
   on stock devices; add an app here only if you want its links left unapproved.
   No code change required.
+- `notification_listener` (optional, per `core` entry): a `"pkg/cls"` component
+  whose notification-listener access gets pre-granted, without the user opening
+  the "Notification access" screen. Primary path: the NMS API
+  (`NotificationManager.setNotificationListenerAccessGranted`, the same call the
+  Settings UI makes — `MANAGE_NOTIFICATION_LISTENERS`, `signature|installer`, no
+  privapp entry needed), which binds the listener immediately. Two grants are
+  issued back to back: `userSet=false` (clean devices) then `userSet=true`
+  (overrides a previous user choice; NMS otherwise silently refuses to override
+  it, and the result cannot be verified through the API — the query requires
+  system or same-app). NMS does not observe `enabled_notification_listeners`,
+  so if the API fails entirely the helper falls back to merging the component
+  into that setting (`WRITE_SECURE_SETTINGS` — needs the privapp allowlist
+  entry, a signature match does not exempt it); the fallback only takes effect
+  on the next boot. Only the core boot pass applies this; skipped when the
+  package is not installed.
 
 ## Security note
 
@@ -87,13 +103,15 @@ the opt-out for apps you do not want claiming links.
   ```
 - `vendor/microG/common.mk`: `PRODUCT_PACKAGES += microg-permissions-helper` plus
   the privapp allowlist `permissions/privapp-permissions-microg-helper.xml`
-  (only the two signature permissions; normal perms need no entry).
+  (the signature|privileged permissions only; normal perms need no entry).
 
 ## Verify on a running device
 
 - `adb shell pm list packages | grep microgpermhelper`
 - `adb logcat -s MicrogPermHelper` → `appop … allowed for …`,
-  `approved N link domains for …`
+  `approved N link domains for …`, `notification listener enabled: …`
+- `adb shell settings get secure enabled_notification_listeners` → the configured
+  components present (e.g. Android Auto's listener service).
 - Settings → Apps → special access → Install unknown apps: Aurora / Companion /
   F-Droid already toggled on. Settings → Apps → Aurora / F-Droid / Google Services
   → "Open by default": the configured domains enabled.
